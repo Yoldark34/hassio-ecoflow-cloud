@@ -14,6 +14,7 @@ from homeassistant.components.integration.sensor import (  # pyright: ignore[rep
     IntegrationSensorExtraStoredData,
 )
 from homeassistant.components.sensor import (  # pyright: ignore[reportMissingImports]
+    RestoreSensor,
     SensorDeviceClass,
     SensorEntity,
     SensorStateClass,
@@ -41,6 +42,7 @@ from homeassistant.core import (  # pyright: ignore[reportMissingImports]
 from homeassistant.helpers.entity import EntityCategory  # pyright: ignore[reportMissingImports]
 from homeassistant.helpers.entity_platform import AddEntitiesCallback  # pyright: ignore[reportMissingImports]
 from homeassistant.helpers.event import async_track_state_change_event  # pyright: ignore[reportMissingImports]
+from homeassistant.helpers.update_coordinator import CoordinatorEntity  # pyright: ignore[reportMissingImports]
 from homeassistant.util import dt  # pyright: ignore[reportMissingImports]
 
 from . import (
@@ -299,6 +301,49 @@ class LevelSensorEntity(BaseSensorEntity):
     _attr_native_unit_of_measurement = PERCENTAGE
     _attr_state_class = SensorStateClass.MEASUREMENT
     _attr_suggested_display_precision = 2
+
+
+class LastKnownLevelSensorEntity(LevelSensorEntity, RestoreSensor):
+    """Battery level that keeps its last reading while the device is off, and across restarts.
+
+    A battery switched off still holds its charge, so its level stays meaningful;
+    ``last_reading`` tells when the device last reported it.
+    """
+
+    ATTR_LAST_READING = "last_reading"
+
+    def __init__(self, *args: Any, **kwargs: Any):
+        super().__init__(*args, **kwargs)
+        self._last_reading: datetime | None = None
+
+    @property
+    def available(self) -> bool:
+        return (
+            CoordinatorEntity.available.fget(self)  # type: ignore[attr-defined]
+            and self._attr_available
+            and self._attr_native_value is not None
+        )
+
+    @property
+    def extra_state_attributes(self) -> Mapping[str, Any] | None:
+        return {**(super().extra_state_attributes or {}), self.ATTR_LAST_READING: self._last_reading}
+
+    def _update_value(self, val: Any) -> bool:
+        self._last_reading = dt.utcnow()
+        return super()._update_value(val)
+
+    async def async_added_to_hass(self):
+        await super().async_added_to_hass()
+        if self._attr_native_value is not None:
+            return  # a live reading came first
+        last_data = await self.async_get_last_sensor_data()
+        if last_data is None or last_data.native_value is None:
+            return
+        self._attr_native_value = last_data.native_value
+        last_state = await self.async_get_last_state()
+        if last_state is not None:
+            read_at = last_state.attributes.get(self.ATTR_LAST_READING)
+            self._last_reading = dt.parse_datetime(read_at) if isinstance(read_at, str) else None
 
 
 class BatteryLimitSensorEntity(BaseSensorEntity):

@@ -49,6 +49,7 @@ from custom_components.ecoflow_cloud.sensor import (
     EnergySensorEntity,
     EnergyStorageSensorEntity,
     FrequencySensorEntity,
+    LastKnownLevelSensorEntity,
     LevelSensorEntity,
     MilliVoltSensorEntity,
     MiscSensorEntity,
@@ -303,7 +304,7 @@ class StreamSystemControls:
     def sensors(self) -> list[SensorEntity]:
         c, d = self.client, self.device
         return [
-            LevelSensorEntity(c, d, "sysEnergyStreamReport.bpSoc", const.STREAM_PACK_BATTERY_LEVEL),
+            LastKnownLevelSensorEntity(c, d, "sysEnergyStreamReport.bpSoc", const.STREAM_PACK_BATTERY_LEVEL),
             WattsSensorEntity(c, d, "sysEnergyStreamReport.bpPwr", const.STREAM_PACK_BATTERY_POWER),
             WattsSensorEntity(c, d, "sysEnergyStreamReport.loadPwr", const.STREAM_AC5000_SYS_LOAD_POWER),
             WattsSensorEntity(c, d, "sysEnergyStreamReport.gridPwr", const.STREAM_AC5000_SYS_GRID_POWER),
@@ -410,7 +411,7 @@ class StreamAC5000(BaseInternalDevice):
     def sensors(self, client: EcoflowApiClient) -> list[SensorEntity]:
         unit: list[SensorEntity] = [
             # --- battery ------------------------------------------------
-            LevelSensorEntity(client, self, "soc", const.STREAM_BATTERY_LEVEL),
+            LastKnownLevelSensorEntity(client, self, "soc", const.STREAM_BATTERY_LEVEL),
             LevelSensorEntity(client, self, "f32ShowSoc", const.STREAM_POWER_BATTERY_SOC, False),
             LevelSensorEntity(client, self, "bmsBattSoc", const.STREAM_AC5000_BMS_BATTERY_LEVEL, False),
             LevelSensorEntity(client, self, _KEY_PACK_SOC, const.STREAM_AC5000_PACK_BATTERY_LEVEL, False),
