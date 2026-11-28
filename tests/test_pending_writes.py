@@ -6,6 +6,8 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
+from homeassistant.core import State
+from pytest_homeassistant_custom_component.common import mock_restore_cache
 
 from custom_components.ecoflow_cloud.api import EcoflowSystem
 from custom_components.ecoflow_cloud.devices.data_holder import PreparedData
@@ -299,3 +301,80 @@ async def test_pending_write_waits_for_a_report_that_carries_the_setting(hass, h
     _report(device, cmsMaxChgSoc=80, cmsMinDsgSoc=15)
     limits = client.sent[-1][2]._payload.socLimits
     assert (limits.cmsMaxChgSoc, limits.cmsMinDsgSoc) == (95, 15)
+
+
+@pytest.fixture
+def add(hass):
+    """Add entities the way the platform would, and remove their coordinator listeners afterwards."""
+    added = []
+
+    async def _add(entity, entity_id: str):
+        entity.hass = hass
+        entity.entity_id = entity_id
+        await entity.async_added_to_hass()
+        added.append(entity)
+        return entity
+
+    yield _add
+    for entity in added:
+        entity._call_on_remove_callbacks()
+
+
+def _restarted_offline(hass, *states: State) -> tuple[StreamAC5000, RecordingClient]:
+    """Home Assistant starts while the batteries are off: nothing reported, only the saved states."""
+    mock_restore_cache(hass, states)
+    device = _unit(hass)
+    _offline(device)
+    return device, RecordingClient(device)
+
+
+async def test_settings_restore_their_last_value_after_a_restart_offline(hass, add):
+    device, client = _restarted_offline(
+        hass,
+        State("number.max_charge", "80"),
+        State("switch.feed_in", "off"),
+        State("select.work_mode", "Scheduled"),
+    )
+    max_charge = await add(_entity(device, client, "cmsMaxChgSoc"), "number.max_charge")
+    client.has_open_api = True
+    feed_in = await add(_entity(device, client, "powerParameterConfig.feedToGridLimitOnOff"), "switch.feed_in")
+    work_mode = await add(_entity(device, client, "workMode"), "select.work_mode")
+    assert (max_charge.available, max_charge.native_value) == (True, 80)
+    assert (feed_in.available, feed_in.is_on) == (True, False)
+    assert (work_mode.available, work_mode.current_option) == (True, "Scheduled")
+
+
+async def test_restored_setting_can_be_written_offline(hass, add):
+    device, client = _restarted_offline(hass, State("number.max_charge", "80"))
+    max_charge = await add(_entity(device, client, "cmsMaxChgSoc"), "number.max_charge")
+    await max_charge.async_set_native_value(90)
+    assert client.sent == []
+    _back_online(device)
+    assert client.states() == [{"cmsMaxChgSoc": 90}]
+
+
+async def test_writing_the_restored_value_back_holds_nothing(hass, add):
+    device, client = _restarted_offline(hass, State("number.max_charge", "80"))
+    max_charge = await add(_entity(device, client, "cmsMaxChgSoc"), "number.max_charge")
+    await max_charge.async_set_native_value(80)
+    assert device.pending_writes.get("cmsMaxChgSoc") is None
+
+
+async def test_unavailable_saved_state_is_not_restored(hass, add):
+    device, client = _restarted_offline(hass, State("number.max_charge", "unavailable"))
+    max_charge = await add(_entity(device, client, "cmsMaxChgSoc"), "number.max_charge")
+    assert not max_charge.available
+
+
+async def test_a_report_replaces_the_restored_value(hass, add):
+    device, client = _restarted_offline(hass, State("number.max_charge", "80"))
+    max_charge = await add(_entity(device, client, "cmsMaxChgSoc"), "number.max_charge")
+    _online(device, cmsMaxChgSoc=95)
+    max_charge._handle_coordinator_update()
+    assert max_charge.native_value == 95
+
+
+async def test_unit_switches_do_not_restore(hass, add):
+    device, client = _restarted_offline(hass, State("switch.ac_output", "on"))
+    ac_output = await add(_entity(device, client, "acOutEnabled"), "switch.ac_output")
+    assert not ac_output.available

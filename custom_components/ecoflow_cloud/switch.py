@@ -2,6 +2,7 @@ import logging
 from typing import Any, Callable
 
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import STATE_OFF, STATE_ON
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -46,6 +47,13 @@ class EnabledEntity(BaseSwitchEntity[int]):
         _LOGGER.debug("Updating switch " + self._attr_unique_id + " to " + str(val))
         self._attr_is_on = self._enable_value == val if self._enable_value is not None else bool(val)
         return True
+
+    def _value_from_state(self, state: str) -> Any:
+        if state == STATE_ON:
+            return self._enable_value if self._enable_value is not None else 1
+        if state == STATE_OFF:
+            return self._disable_value if self._disable_value is not None else 0
+        return super()._value_from_state(state)
 
     def turn_on(self, **kwargs: Any) -> None:
         if self._command:
