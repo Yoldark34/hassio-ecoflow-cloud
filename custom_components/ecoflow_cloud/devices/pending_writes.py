@@ -136,9 +136,13 @@ class PendingWrites:
                     self._drop(key, "it expired")
                     changed = True
                     continue
+                reported = target.reported_in(params)
+                if reported is MISSING:
+                    # only a report carrying the setting tells it is up to date, along with the
+                    # settings sent with it (max and min charge go together)
+                    continue
                 if write.sent_at is not None:
-                    reported = target.reported_in(params)
-                    if reported is not MISSING and reported == write.value:
+                    if reported == write.value:
                         del self._writes[key]
                         target.pending_changed()
                         changed = True

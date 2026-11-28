@@ -279,3 +279,23 @@ async def test_entity_not_added_yet_follows_pending_writes(hass):
     (max_charge,) = [e for e in entities if e.mqtt_key == "cmsMaxChgSoc"]
     await max_charge.async_set_native_value(90)  # not detached, not added to hass
     assert max_charge.native_value == 90
+
+
+async def test_pending_write_waits_for_a_report_that_carries_the_setting(hass, hass_storage):
+    # after a restart with the batteries off, min discharge is unknown until they report it
+    hass_storage[STORE_KEY] = {
+        "version": 1,
+        "key": STORE_KEY,
+        "data": {"cmsMaxChgSoc": {"value": 95, "requested_at": NOW.isoformat()}},
+    }
+    device = _unit(hass)
+    await device.async_restore_state()
+    client = RecordingClient(device)
+    _entity(device, client, "cmsMaxChgSoc")
+    _offline(device)
+    _report(device, soc=50)
+    _report(device, soc=50)
+    assert client.sent == []
+    _report(device, cmsMaxChgSoc=80, cmsMinDsgSoc=15)
+    limits = client.sent[-1][2]._payload.socLimits
+    assert (limits.cmsMaxChgSoc, limits.cmsMinDsgSoc) == (95, 15)
