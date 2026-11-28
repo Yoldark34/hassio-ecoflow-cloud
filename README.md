@@ -104,6 +104,19 @@ keep their last reading while offline, and after a restart of Home Assistant.
 Their `last_reading` attribute tells when the device last reported it. A level
 never read since the entity was created stays unavailable.
 
+### Settings changed while the batteries are off
+
+The EcoFlow cloud drops a setting written to an offline STREAM, so the integration
+keeps it instead. The system settings (charge and discharge limits, backup reserve,
+net power limits, feed-in limit, work mode) stay usable while the batteries are
+off. A change shows at once, with a `pending` attribute giving its value, when it
+was made and when it expires. Once the batteries report again it is sent to them,
+and it is cleared when they report the new value; it is resent if they don't,
+up to three times about two and a half minutes apart, then dropped with a warning
+in the log. A change waits 12 hours at most, survives a restart of Home
+Assistant, and setting the value back cancels it. Settings of each battery (AC
+output, X-Boost, UPS mode) are not kept: they still need the battery online.
+
 ### STREAM 5000 / STREAM AC 5000 packs
 
 Linked STREAM 5000 (`ES21`) and STREAM AC 5000 (`ES22`) batteries become one pack

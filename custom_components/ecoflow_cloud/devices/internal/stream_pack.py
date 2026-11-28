@@ -32,6 +32,7 @@ from custom_components.ecoflow_cloud.devices.internal.stream_ac_5000 import (
     StreamAC5000,
     StreamSystemControls,
 )
+from custom_components.ecoflow_cloud.devices.pending_writes import PendingWrites
 from custom_components.ecoflow_cloud.devices.status_tracker import OnlineStatus, StatusTracker
 from custom_components.ecoflow_cloud.sensor import EnergySensorEntity, MiscSensorEntity, StatusSensorEntity
 
@@ -106,6 +107,7 @@ class StreamPack(BaseDevice):
         self._counter_totals: dict[str, int] = {}
         self.status_tracker = PackStatusTracker(self, device_data.options.assume_offline_sec)
         self.data = EcoflowDataHolder(None, device_data.options.diagnostic_mode, status_callback=self.status_tracker)
+        self.pending_writes = PendingWrites(self)
 
     @staticmethod
     def create(system: EcoflowSystem, members: list[StreamAC5000]) -> StreamPack:

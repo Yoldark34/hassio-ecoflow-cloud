@@ -20,6 +20,9 @@ from .. import ECOFLOW_DOMAIN
 from ..api import EcoflowApiClient, Message
 from ..devices import BaseDevice
 from ..devices.data_coordinator import DeviceDataCoordinator
+from ..devices.pending_writes import MISSING, PendingWrites
+
+ATTR_PENDING = "pending"
 
 
 class EcoFlowAbstractEntity(Entity):
@@ -258,6 +261,7 @@ class EcoFlowBaseCommandEntity[CommandArg](EcoFlowDictEntity):
     ):
         super().__init__(client, device, mqtt_key, title, enabled, auto_enable)
         self._command = command
+        self._pending: PendingWrites | None = None
 
     def command_dict(self, value: CommandArg) -> dict[str, Any] | Message:
         if self._command:
@@ -275,7 +279,81 @@ class EcoFlowBaseCommandEntity[CommandArg](EcoFlowDictEntity):
         raise ValueError("Command not found")
 
     def send_set_message(self, target_value: Any, command: dict | Message):
+        if self._pending is not None:
+            if self._device.status_tracker.is_offline:
+                self._pending.put(self.mqtt_key, target_value, self.reported_in(self._device.data.params))
+                self.pending_changed()
+                return
+            self._pending.discard(self.mqtt_key)
         self._client.send_set_message(self._device.device_info.sn, {self._mqtt_key_adopted: target_value}, command)
+
+    def with_pending_writes(self) -> Self:
+        """While the device is offline, hold writes and apply them once it reports again."""
+        pending = self._device.pending_writes
+        if pending is None:
+            raise ValueError(f"{self._device.device_info.sn} keeps no pending writes")
+        self._pending = pending
+        pending.register(self.mqtt_key, self)
+        if (write := pending.get(self.mqtt_key)) is not None:
+            # restored after a restart, before the entity is added
+            self._update_value(write.value)
+        return self
+
+    # PendingTarget
+    def apply_pending(self, value: Any) -> None:
+        self._client.send_set_message(
+            self._device.device_info.sn, {self._mqtt_key_adopted: value}, self.command_dict(value)
+        )
+
+    def reported_in(self, params: dict[str, Any]) -> Any:
+        values = self._mqtt_key_expr.find(params)
+        return values[0].value if len(values) == 1 else MISSING
+
+    def pending_changed(self) -> None:
+        """Show the value held for the device, or what it reports once nothing is held any more."""
+        write = self._pending.get(self.mqtt_key) if self._pending is not None else None
+        reported = self.reported_in(self._device.data.params)
+        value = write.value if write is not None else reported
+        if value is not MISSING:
+            self._update_value(value)
+        if self.hass is not None:
+            self.schedule_update_ha_state()
+
+    @property
+    def available(self) -> bool:
+        if self._pending is None:
+            return super().available
+        # a setting waits for the device: it stays usable while the device is off
+        has_value = self._pending.get(self.mqtt_key) is not None or self.reported_in(self._device.data.params) is not MISSING
+        return CoordinatorEntity.available.fget(self) and has_value  # type: ignore[attr-defined]
+
+    @property
+    def extra_state_attributes(self) -> Mapping[str, Any] | None:
+        if self._pending is None:
+            return super().extra_state_attributes
+        write = self._pending.get(self.mqtt_key)
+        pending = (
+            None
+            if write is None
+            else {
+                "value": write.value,
+                "requested_at": write.requested_at.isoformat(),
+                "expires_at": write.expires_at.isoformat(),
+            }
+        )
+        return {**(super().extra_state_attributes or {}), ATTR_PENDING: pending}
+
+    def _updated(self, data: dict[str, Any]):
+        super()._updated(data)
+        if self._pending is not None and (write := self._pending.get(self.mqtt_key)) is not None:
+            # a report from before the write is applied must not hide the value waiting for the device
+            if self._update_value(write.value):
+                self.schedule_update_ha_state()
+
+    def _handle_coordinator_update(self) -> None:
+        if self._pending is not None:
+            self._pending.expire()
+        super()._handle_coordinator_update()
 
 
 class BaseNumberEntity(NumberEntity, EcoFlowBaseCommandEntity[int]):
