@@ -50,6 +50,9 @@ class DictSelectEntity(BaseSelectEntity[int]):
         else:
             return False
 
+    def _value_from_state(self, state: str) -> Any:
+        return self._options_dict[state] if state in self._options_dict else super()._value_from_state(state)
+
     @property
     def options(self) -> list[str]:
         """Return available select options."""

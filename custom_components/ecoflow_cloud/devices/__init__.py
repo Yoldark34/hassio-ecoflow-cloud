@@ -19,6 +19,7 @@ from custom_components.ecoflow_cloud.api.message import JSONDict, JSONMessage, M
 from custom_components.ecoflow_cloud.device_data import DeviceData
 from custom_components.ecoflow_cloud.devices.data_coordinator import DeviceDataCoordinator
 from custom_components.ecoflow_cloud.devices.data_holder import EcoflowDataHolder, PreparedData
+from custom_components.ecoflow_cloud.devices.pending_writes import PendingWrites
 from custom_components.ecoflow_cloud.devices.status_tracker import StatusTracker
 
 _LOGGER = logging.getLogger(__name__)
@@ -69,6 +70,8 @@ class NoQuotaMessageError(Exception):
 class BaseDevice(ABC):
     # the room the app places the device in, offered to Home Assistant as its area
     suggested_area: str | None = None
+    # settings written while offline, for devices whose settings can wait for them
+    pending_writes: PendingWrites | None = None
 
     def __init__(self, device_info: EcoflowDeviceInfo, device_data: DeviceData):
         super().__init__()
@@ -91,6 +94,8 @@ class BaseDevice(ABC):
 
     def configure(self, hass: HomeAssistant):
         self.coordinator = DeviceDataCoordinator(hass, self.data, self.device_data.options.refresh_period)
+        if self.pending_writes is not None:
+            self.pending_writes.configure(hass)
 
     @staticmethod
     def default_charging_power_step() -> int:
@@ -107,6 +112,8 @@ class BaseDevice(ABC):
 
     async def async_restore_state(self):
         """Restore persisted device state on startup. Override in subclasses."""
+        if self.pending_writes is not None:
+            await self.pending_writes.async_load()
 
     def extract_quota_data(self, message: JSONDict) -> PreparedData | None:
         return None

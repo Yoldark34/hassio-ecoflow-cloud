@@ -12,7 +12,9 @@ from homeassistant.components.select import SelectEntity
 from homeassistant.components.sensor import SensorEntity
 from homeassistant.components.switch import SwitchEntity
 from homeassistant.helpers import device_registry as dr
+from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.helpers.entity import DeviceInfo, Entity, EntityCategory
+from homeassistant.helpers.restore_state import RestoreEntity
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from jsonpath_ng import JSONPath
 
@@ -20,6 +22,9 @@ from .. import ECOFLOW_DOMAIN
 from ..api import EcoflowApiClient, Message
 from ..devices import BaseDevice
 from ..devices.data_coordinator import DeviceDataCoordinator
+from ..devices.pending_writes import MISSING, PendingWrites
+
+ATTR_PENDING = "pending"
 
 
 class EcoFlowAbstractEntity(Entity):
@@ -243,7 +248,7 @@ class EcoFlowDictEntity(EcoFlowAbstractDataEntity):
         return self._multiple_value_sum
 
 
-class EcoFlowBaseCommandEntity[CommandArg](EcoFlowDictEntity):
+class EcoFlowBaseCommandEntity[CommandArg](EcoFlowDictEntity, RestoreEntity):
     def __init__(
         self,
         client: EcoflowApiClient,
@@ -258,6 +263,9 @@ class EcoFlowBaseCommandEntity[CommandArg](EcoFlowDictEntity):
     ):
         super().__init__(client, device, mqtt_key, title, enabled, auto_enable)
         self._command = command
+        self._pending: PendingWrites | None = None
+        # the value saved at the last shutdown, until the device reports one
+        self._restored: Any = MISSING
 
     def command_dict(self, value: CommandArg) -> dict[str, Any] | Message:
         if self._command:
@@ -275,7 +283,104 @@ class EcoFlowBaseCommandEntity[CommandArg](EcoFlowDictEntity):
         raise ValueError("Command not found")
 
     def send_set_message(self, target_value: Any, command: dict | Message):
+        if self._pending is not None:
+            if not self._device.status_tracker.has_recent_data:
+                self._pending.put(self.mqtt_key, target_value, self._known_value())
+                self.pending_changed()
+                return
+            self._pending.discard(self.mqtt_key)
         self._client.send_set_message(self._device.device_info.sn, {self._mqtt_key_adopted: target_value}, command)
+
+    def with_pending_writes(self) -> Self:
+        """While the device is offline, hold writes and apply them once it reports again."""
+        pending = self._device.pending_writes
+        if pending is None:
+            raise ValueError(f"{self._device.device_info.sn} keeps no pending writes")
+        self._pending = pending
+        pending.register(self.mqtt_key, self)
+        if (write := pending.get(self.mqtt_key)) is not None:
+            # restored after a restart, before the entity is added
+            self._update_value(write.value)
+        return self
+
+    # PendingTarget
+    def apply_pending(self, value: Any) -> None:
+        self._client.send_set_message(
+            self._device.device_info.sn, {self._mqtt_key_adopted: value}, self.command_dict(value)
+        )
+
+    def reported_in(self, params: dict[str, Any]) -> Any:
+        values = self._mqtt_key_expr.find(params)
+        return values[0].value if len(values) == 1 else MISSING
+
+    def pending_changed(self) -> None:
+        """Show the value held for the device, or what it reports once nothing is held any more."""
+        write = self._pending.get(self.mqtt_key) if self._pending is not None else None
+        value = write.value if write is not None else self._known_value()
+        if value is not MISSING:
+            self._update_value(value)
+        if self.hass is not None:
+            self.schedule_update_ha_state()
+
+    @property
+    def available(self) -> bool:
+        if self._pending is None:
+            return super().available
+        # a setting waits for the device: it stays usable while the device is off
+        has_value = self._pending.get(self.mqtt_key) is not None or self._known_value() is not MISSING
+        return CoordinatorEntity.available.fget(self) and has_value  # type: ignore[attr-defined]
+
+    @property
+    def extra_state_attributes(self) -> Mapping[str, Any] | None:
+        if self._pending is None:
+            return super().extra_state_attributes
+        write = self._pending.get(self.mqtt_key)
+        pending = (
+            None
+            if write is None
+            else {
+                "value": write.value,
+                "requested_at": write.requested_at.isoformat(),
+                "expires_at": write.expires_at.isoformat(),
+            }
+        )
+        return {**(super().extra_state_attributes or {}), ATTR_PENDING: pending}
+
+    def _updated(self, data: dict[str, Any]):
+        super()._updated(data)
+        if self._pending is not None and (write := self._pending.get(self.mqtt_key)) is not None:
+            # a report from before the write is applied must not hide the value waiting for the device
+            if self._update_value(write.value):
+                self.schedule_update_ha_state()
+
+    def _handle_coordinator_update(self) -> None:
+        if self._pending is not None:
+            self._pending.expire()
+        super()._handle_coordinator_update()
+
+    def _known_value(self) -> Any:
+        reported = self.reported_in(self._device.data.params)
+        return reported if reported is not MISSING else self._restored
+
+    def _value_from_state(self, state: str) -> Any:
+        """The device value a saved state stands for, or MISSING."""
+        return MISSING
+
+    async def async_added_to_hass(self):
+        await super().async_added_to_hass()
+        if self._pending is None or self._known_value() is not MISSING:
+            return
+        # Home Assistant started while the device is off: show the setting saved at the last
+        # shutdown, so it can still be changed before the device reports it again
+        last_state = await self.async_get_last_state()
+        if last_state is None or last_state.state in (STATE_UNAVAILABLE, STATE_UNKNOWN):
+            return
+        value = self._value_from_state(last_state.state)
+        if value is MISSING:
+            return
+        self._restored = value
+        if self._pending.get(self.mqtt_key) is None:
+            self._update_value(value)
 
 
 class BaseNumberEntity(NumberEntity, EcoFlowBaseCommandEntity[int]):
@@ -298,6 +403,13 @@ class BaseNumberEntity(NumberEntity, EcoFlowBaseCommandEntity[int]):
         super().__init__(client, device, mqtt_key, title, command, enabled, auto_enable)
         self._attr_native_max_value = max_value
         self._attr_native_min_value = min_value
+
+    def _value_from_state(self, state: str) -> Any:
+        try:
+            value = float(state)
+        except ValueError:
+            return MISSING
+        return int(value) if value.is_integer() else value
 
     def _update_value(self, val: Any) -> bool:
         if self._attr_native_value != val:

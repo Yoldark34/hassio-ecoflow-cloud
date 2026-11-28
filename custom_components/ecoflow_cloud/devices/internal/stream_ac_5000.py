@@ -34,7 +34,9 @@ from homeassistant.util import utcnow
 from custom_components.ecoflow_cloud.api import EcoflowApiClient
 from custom_components.ecoflow_cloud.api.message import Message, OpenAPICommand, PrivateAPIMessageProtocol
 from custom_components.ecoflow_cloud.binary_sensor import MiscBinarySensorEntity
-from custom_components.ecoflow_cloud.devices import BaseDevice, BaseInternalDevice, const
+from custom_components.ecoflow_cloud.device_data import DeviceData
+from custom_components.ecoflow_cloud.devices import BaseDevice, BaseInternalDevice, EcoflowDeviceInfo, const
+from custom_components.ecoflow_cloud.devices.pending_writes import PendingWrites
 from custom_components.ecoflow_cloud.devices.internal.proto import stream_ac_5000_pb2, stream_ac_pb2
 from custom_components.ecoflow_cloud.number import (
     ChargingPowerEntity,
@@ -328,7 +330,7 @@ class StreamSystemControls:
 
     def numbers(self) -> list[NumberEntity]:
         c, d, target = self.client, self.device, self.target
-        return [
+        numbers: list[NumberEntity] = [
             MaxBatteryLevelEntity(
                 c, d, "cmsMaxChgSoc", const.MAX_CHARGE_LEVEL, 50, 100,
                 lambda value, params: soc_limits_command(target(), value, int(params.get("cmsMinDsgSoc", 5))),
@@ -366,6 +368,7 @@ class StreamSystemControls:
                 ),
             ),
         ]
+        return self._deferred(numbers)
 
     def switches(self) -> list[SwitchEntity]:
         c, d, target = self.client, self.device, self.target
@@ -385,16 +388,24 @@ class StreamSystemControls:
                     ),
                 )
             )
-        return switches
+        return self._deferred(switches)
 
     def selects(self) -> list[SelectEntity]:
         c, d, target = self.client, self.device, self.target
-        return [
+        selects: list[SelectEntity] = [
             PowerDictSelectEntity(
                 c, d, _KEY_WORK_MODE, const.STREAM_AC5000_WORK_MODE, const.STREAM_AC5000_WORK_MODE_OPTIONS,
                 lambda value: work_mode_command(c, target(), value),
             ),
         ]
+        return self._deferred(selects)
+
+    @staticmethod
+    def _deferred[E](entities: list[E]) -> list[E]:
+        # System settings written while the batteries are off wait for them: the cloud keeps none
+        for entity in entities:
+            entity.with_pending_writes()  # type: ignore[attr-defined]
+        return entities
 
 
 class StreamAC5000(BaseInternalDevice):
@@ -402,6 +413,11 @@ class StreamAC5000(BaseInternalDevice):
     carries the settings and figures they share, so each unit keeps only its own."""
 
     pack: Any = None
+
+    def __init__(self, device_info: EcoflowDeviceInfo, device_data: DeviceData):
+        super().__init__(device_info, device_data)
+        # a unit alone carries the system settings; in a pack they move to the pack
+        self.pending_writes = PendingWrites(self)
 
     def _system(self, client: EcoflowApiClient) -> StreamSystemControls | None:
         if self.pack is not None:
