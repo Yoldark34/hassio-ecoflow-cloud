@@ -284,7 +284,7 @@ class EcoFlowBaseCommandEntity[CommandArg](EcoFlowDictEntity, RestoreEntity):
 
     def send_set_message(self, target_value: Any, command: dict | Message):
         if self._pending is not None:
-            if self._device.status_tracker.is_offline:
+            if not self._device.status_tracker.has_recent_data:
                 self._pending.put(self.mqtt_key, target_value, self._known_value())
                 self.pending_changed()
                 return

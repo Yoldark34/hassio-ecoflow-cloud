@@ -114,7 +114,11 @@ was made and when it expires. Once the batteries report again it is sent to them
 and it is cleared when they report the new value; it is resent if they don't,
 up to three times about two and a half minutes apart, then dropped with a warning
 in the log. A change waits 12 hours at most, survives a restart of Home
-Assistant, and setting the value back cancels it. Settings of each battery (AC
+Assistant, and setting the value back cancels it. A change is sent at once only
+when the batteries themselves reported in the last few minutes: the cloud's
+device list can still call them online long after they switched off. After a
+restart while they are off, the settings show the value they had at shutdown.
+Settings of each battery (AC
 output, X-Boost, UPS mode) are not kept: they still need the battery online.
 
 ### STREAM 5000 / STREAM AC 5000 packs

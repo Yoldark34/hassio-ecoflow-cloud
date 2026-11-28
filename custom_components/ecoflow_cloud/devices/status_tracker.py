@@ -35,6 +35,7 @@ class StatusTracker:
         self._explicit_status_count: int = 0
         self._explicit_status_last_time: datetime | None = None
         self._data_received_count: int = 0
+        self._last_report_time: datetime = _EPOCH
 
         if initial_status >= 0:
             self.on_explicit_status(initial_status == 1)
@@ -46,6 +47,7 @@ class StatusTracker:
     def on_data_received(self):
         """Called when any MQTT/API message with actual params arrives."""
         self._last_data_time = dt.utcnow()
+        self._last_report_time = self._last_data_time
         self._explicit_offline = False
         self._data_received_count += 1
 
@@ -77,6 +79,13 @@ class StatusTracker:
     @property
     def is_offline(self) -> bool:
         return self.status == OnlineStatus.OFFLINE
+
+    @property
+    def has_recent_data(self) -> bool:
+        """The device itself reported lately; the cloud's device list may say online long after it went off."""
+        if self._explicit_offline:
+            return False
+        return (dt.utcnow() - self._last_report_time).total_seconds() < self._assume_offline_sec
 
     @property
     def wants_status_poll(self) -> bool:

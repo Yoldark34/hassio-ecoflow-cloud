@@ -94,6 +94,10 @@ class PackStatusTracker(StatusTracker):
         return OnlineStatus.OFFLINE
 
     @property
+    def has_recent_data(self) -> bool:
+        return any(member.status_tracker.has_recent_data for member in self._pack.members)
+
+    @property
     def wants_status_poll(self) -> bool:
         # the units ask for their own polls
         return False

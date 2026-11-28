@@ -378,3 +378,33 @@ async def test_unit_switches_do_not_restore(hass, add):
     device, client = _restarted_offline(hass, State("switch.ac_output", "on"))
     ac_output = await add(_entity(device, client, "acOutEnabled"), "switch.ac_output")
     assert not ac_output.available
+
+
+async def test_device_listed_online_but_silent_holds_the_write(hass, _clock):
+    # the cloud's device list says online minutes after the batteries went off
+    device = _unit(hass)
+    client = RecordingClient(device)
+    _online(device)
+    _offline(device)
+    _clock.tick(timedelta(minutes=10))
+    device.status_tracker.on_explicit_status(True)
+    max_charge = _entity(device, client, "cmsMaxChgSoc")
+    await max_charge.async_set_native_value(90)
+    assert client.sent == []
+    _back_online(device)
+    assert client.states() == [{"cmsMaxChgSoc": 90}]
+
+
+async def test_pack_listed_online_but_silent_holds_the_write(hass, _clock):
+    units = {sn: _unit(hass, sn) for sn in (OTHER_SN, SN)}
+    system = EcoflowSystem("200", "STREAM 0001", list(units), SN, dict.fromkeys(units, True))
+    (pack,) = build_packs([system], dict(units))
+    pack.configure(hass)
+    client = RecordingClient(pack, *units.values())
+    for unit in units.values():
+        _online(unit)
+        _offline(unit)
+    _clock.tick(timedelta(minutes=10))
+    units[SN].status_tracker.on_explicit_status(True)
+    await _entity(pack, client, "cmsMaxChgSoc").async_set_native_value(90)
+    assert client.sent == []

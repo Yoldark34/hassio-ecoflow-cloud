@@ -121,9 +121,9 @@ class PendingWrites:
             self._save()
 
     def _on_params(self, params: dict[str, Any]) -> None:
-        # A report only marks the device online after its listeners ran, so the first one after a
-        # reconnect is skipped: the next comes seconds later from a device that is surely up.
-        if not self._writes or not self._device.status_tracker.is_online:
+        # A report only counts after its listeners ran, so the first one after a reconnect is
+        # skipped: the next comes seconds later from a device that is surely up.
+        if not self._writes or not self._device.status_tracker.has_recent_data:
             return
         now = dt.utcnow()
         changed = False
