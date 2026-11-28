@@ -98,6 +98,12 @@ instead of keeping its last values. With the public API the offline push arrives
 within seconds; otherwise silence for *assume offline* seconds, confirmed by the
 account's device list, ends the same way.
 
+STREAM battery levels are the exception: a battery switched off still holds its
+charge, so each battery's *Battery Level* and the pack's system battery level
+keep their last reading while offline, and after a restart of Home Assistant.
+Their `last_reading` attribute tells when the device last reported it. A level
+never read since the entity was created stays unavailable.
+
 ### STREAM 5000 / STREAM AC 5000 packs
 
 Linked STREAM 5000 (`ES21`) and STREAM AC 5000 (`ES22`) batteries become one pack
